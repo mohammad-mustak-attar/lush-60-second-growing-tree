@@ -1,0 +1,346 @@
+ <!DOCTYPE html><html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lush 60-Second Growing Tree</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: linear-gradient(180deg, #090e1a 0%, #151e33 60%, #1c2b42 100%);
+      color: #e2e8f0;
+      font-family: system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .hud {
+      position: fixed;
+      top: 20px;
+      left: 20px;
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      backdrop-filter: blur(8px);
+      padding: 12px 18px;
+      border-radius: 12px;
+      font-size: 14px;
+      font-weight: 500;
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      z-index: 10;
+      box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+    }
+
+    .status-badge {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background-color: #4ade80;
+      box-shadow: 0 0 8px #4ade80;
+      animation: pulse 2s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.4; }
+    }
+
+    button {
+      background: #2563eb;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 6px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    button:hover {
+      background: #1d4ed8;
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div class="status-badge">
+      <span class="status-dot"></span>
+      <span id="status">0.0s / 60.0s (Seed)</span>
+    </div>
+    <button id="restartBtn">Restart Growth</button>
+  </div>
+  
+  <canvas id="treeCanvas"></canvas>
+
+  <script>
+    const canvas = document.getElementById("treeCanvas");
+    const ctx = canvas.getContext("2d");
+    const statusEl = document.getElementById("status");
+    const restartBtn = document.getElementById("restartBtn");
+
+    const DURATION_MS = 60000;
+    const MAX_DEPTH = 10;
+
+    let startTime = performance.now();
+    let treeData = null;
+
+    function mulberry32(seed) {
+      return function () {
+        let t = (seed += 0x6D2B79F5);
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    }
+
+    // Build the structural tree + foliage clusters along the branches
+    function buildTree(depth, maxDepth, length, angle, width, rand) {
+      const node = {
+        depth,
+        length,
+        angle,
+        width,
+        curve: (rand() - 0.5) * 0.2,
+        children: [],
+        foliageNodes: []
+      };
+
+      // Generate foliage clusters along this branch segment for full coverage
+      const numFoliage = depth <= 2 ? 0 : Math.floor(2 + rand() * 3);
+      for (let i = 0; i < numFoliage; i++) {
+        node.foliageNodes.push({
+          progress: 0.25 + (i / numFoliage) * 0.7, // distribute along branch
+          scale: 0.4 + rand() * 0.6,
+          offsetAngle: (rand() - 0.5) * 1.5,
+          offsetDist: 3 + rand() * 8,
+          hue: 92 + rand() * 35, // greens
+          lightness: 35 + rand() * 20,
+          isFlower: rand() > 0.85
+        });
+      }
+
+      if (depth < maxDepth) {
+        const branchCount = depth < 3 ? 2 : (rand() > 0.3 ? 2 : 3);
+        for (let i = 0; i < branchCount; i++) {
+          const spread = (i - (branchCount - 1) / 2) * (0.42 + rand() * 0.2);
+          const jitter = (rand() - 0.5) * 0.12;
+          node.children.push(
+            buildTree(
+              depth + 1,
+              maxDepth,
+              length * (0.75 + rand() * 0.1),
+              spread + jitter,
+              width * 0.66,
+              rand
+            )
+          );
+        }
+      }
+
+      return node;
+    }
+
+    function resize() {
+      const dpr = window.devicePixelRatio || 1;
+      canvas.width = window.innerWidth * dpr;
+      canvas.height = window.innerHeight * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const baseLen = Math.min(window.innerHeight * 0.24, 180);
+      treeData = buildTree(
+        0,
+        MAX_DEPTH,
+        baseLen,
+        0,
+        Math.max(15, baseLen * 0.13),
+        mulberry32(1042)
+      );
+    }
+
+    function easeInOutQuad(t) {
+      return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+    }
+
+    function drawFoliageCluster(x, y, scale, hue, lightness, isFlower, timeSec) {
+      const clusterRadius = 14 * scale;
+      const count = Math.floor(7 * scale);
+      
+      ctx.save();
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + timeSec * 0.2;
+        const dist = Math.sin(i * 2 + timeSec * 3) * clusterRadius * 0.3;
+        const lx = x + Math.cos(angle) * dist;
+        const ly = y + Math.sin(angle) * dist;
+
+        ctx.beginPath();
+        if (isFlower) {
+          ctx.arc(lx, ly, 3.5 * scale, 0, Math.PI * 2);
+          ctx.fillStyle = `hsla(${hue + 120}, 75%, 78%, 0.9)`;
+        } else {
+          ctx.ellipse(lx, ly, 5 * scale, 3 * scale, angle, 0, Math.PI * 2);
+          ctx.fillStyle = `hsla(${hue}, 68%, ${lightness - (i % 3) * 6}%, 0.88)`;
+        }
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawBranch(node, startX, startY, parentAngle, treeProgress, timeSec) {
+      const levelSpan = 1 / MAX_DEPTH;
+      const levelStart = node.depth * levelSpan * 0.88;
+      const localRaw = Math.max(0, Math.min(1, (treeProgress - levelStart) / 0.18));
+      const growth = easeInOutQuad(localRaw);
+
+      if (growth <= 0) return;
+
+      const sway =
+        Math.sin(timeSec * 1.1 + node.depth * 0.5 + startX * 0.008) *
+        0.009 *
+        node.depth *
+        growth;
+      const angle = parentAngle + node.angle + sway;
+      const len = node.length * growth;
+      const width = Math.max(0.6, node.width * (0.3 + 0.7 * growth));
+
+      const endX = startX + Math.sin(angle) * len;
+      const endY = startY - Math.cos(angle) * len;
+      const ctrlX = (startX + endX) / 2 + Math.cos(angle) * len * node.curve;
+      const ctrlY = (startY + endY) / 2 + Math.sin(angle) * len * node.curve;
+
+      const woodMix = Math.min(1, treeProgress * 1.3 - node.depth * 0.05);
+      const r = Math.round(75 + (54 - 75) * woodMix);
+      const g = Math.round(120 + (35 - 120) * woodMix);
+      const b = Math.round(62 + (24 - 62) * woodMix);
+
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.quadraticCurveTo(ctrlX, ctrlY, endX, endY);
+      ctx.strokeStyle = `rgb(${r}, ${g}, ${b})`;
+      ctx.lineWidth = width;
+      ctx.lineCap = "round";
+      ctx.stroke();
+
+      // Draw distributed foliage along this branch as it matures
+      if (node.foliageNodes.length > 0) {
+        for (const f of node.foliageNodes) {
+          if (growth > f.progress) {
+            const fGrowth = Math.min(1, (growth - f.progress) / 0.25);
+            const fx = startX + (endX - startX) * f.progress;
+            const fy = startY + (endY - startY) * f.progress;
+            
+            const swingX = fx + Math.cos(angle + f.offsetAngle) * f.offsetDist * fGrowth;
+            const swingY = fy + Math.sin(angle + f.offsetAngle) * f.offsetDist * fGrowth;
+
+            drawFoliageCluster(
+              swingX, 
+              swingY, 
+              f.scale * Math.pow(fGrowth, 0.5), 
+              f.hue, 
+              f.lightness, 
+              f.isFlower, 
+              timeSec
+            );
+          }
+        }
+      }
+
+      if (growth > 0.35) {
+        for (const child of node.children) {
+          drawBranch(child, endX, endY, angle, treeProgress, timeSec);
+        }
+      }
+    }
+
+    function render(now) {
+      const elapsed = Math.min(DURATION_MS, now - startTime);
+      const progress = elapsed / DURATION_MS;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const groundY = h - 65;
+      const centerX = w / 2;
+
+      ctx.clearRect(0, 0, w, h);
+
+      // Deep soil/earth layer
+      ctx.fillStyle = "#111810";
+      ctx.beginPath();
+      ctx.ellipse(centerX, h + 30, w * 0.7, 110, 0, Math.PI, 0);
+      ctx.fill();
+
+      // Soil surface line
+      ctx.fillStyle = "#1e2920";
+      ctx.beginPath();
+      ctx.ellipse(centerX, groundY + 8, w * 0.45, 12, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Seed appearance and drop
+      const seedFade = Math.max(0, 1 - Math.max(0, (progress - 0.05) / 0.07));
+      if (seedFade > 0) {
+        const dropEase = Math.min(1, progress / 0.04);
+        const seedY = groundY - 35 * (1 - dropEase) + 4;
+        ctx.save();
+        ctx.globalAlpha = seedFade;
+        ctx.fillStyle = "#7c4a2a";
+        ctx.beginPath();
+        ctx.ellipse(centerX, seedY, 9, 6, 0.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Draw the main trunk and branches
+      if (progress > 0.03) {
+        drawBranch(
+          treeData,
+          centerX,
+          groundY + 6,
+          0,
+          Math.min(1, (progress - 0.03) / 0.95),
+          now / 1000
+        );
+      }
+
+      const stageLabel =
+        progress < 0.04
+          ? "Seed"
+          : progress < 0.18
+          ? "Sprouting"
+          : progress < 0.50
+          ? "Branching"
+          : progress < 0.85
+          ? "Foliage Canopy"
+          : "Mature Tree";
+
+      statusEl.textContent = `${(elapsed / 1000).toFixed(1)}s / 60.0s (${stageLabel})`;
+      requestAnimationFrame(render);
+    }
+
+    restartBtn.addEventListener("click", () => {
+      startTime = performance.now();
+    });
+
+    window.addEventListener("resize", resize);
+    resize();
+    requestAnimationFrame(render);
+  </script>
+</body>
+</html>
